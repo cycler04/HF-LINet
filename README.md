@@ -96,7 +96,7 @@ Official checkpoint: `models/HF-LINet.pth`
 
 ### HF-LINet Per-Modality Breakdown (15 Runs Multi-Device Mean)
 
-| Modality               |          MLI ↑ |          AG ↑ |         PSNR ↑ |            EN ↑ |            MI ↑ |      FMI_edge ↑ |          QABF ↑ |       MS_SSIM ↑ |          VIFF ↑ |
+| Modality               |             MLI |             AG |            PSNR |               EN |               MI |         FMI_edge |             QABF |          MS_SSIM |             VIFF |
 | ---------------------- | --------------: | -------------: | --------------: | ---------------: | ---------------: | ---------------: | ---------------: | ---------------: | ---------------: |
 | **CT–MRI**      |           63.15 |           9.11 |           14.55 |           4.8268 |           2.8636 |           0.8688 |           0.8798 |           0.9308 |           0.4024 |
 | **PET–MRI**     |           77.10 |          11.59 |           15.82 |           5.8211 |           3.1884 |           0.8742 |           0.9496 |           0.9469 |           0.5593 |
@@ -105,7 +105,7 @@ Official checkpoint: `models/HF-LINet.pth`
 
 ### Top-10 Comparison (Overall Mean, 72 Pairs)
 
-| Rank | Model                     | Year |          MLI ↑ |          AG ↑ |         PSNR ↑ |            EN ↑ |            MI ↑ |      FMI_edge ↑ |          QABF ↑ |       MS_SSIM ↑ |          VIFF ↑ |
+| Rank | Model                     | Year |             MLI |             AG |            PSNR |               EN |               MI |         FMI_edge |             QABF |          MS_SSIM |             VIFF |
 | ---: | ------------------------- | ---: | --------------: | -------------: | --------------: | ---------------: | ---------------: | ---------------: | ---------------: | ---------------: | ---------------: |
 |    1 | **HF-LINet (Ours)** |  --- |           63.67 |           9.26 |           17.04 |           5.3325 |           3.1118 | **0.8767** | **0.9197** |           0.9473 |           0.5228 |
 |    2 | GeSeNet                   | 2023 |           67.26 |           8.88 |           16.95 |           5.5657 |           3.1604 |           0.8646 |           0.8926 |           0.9340 |           0.5101 |
@@ -118,11 +118,11 @@ Official checkpoint: `models/HF-LINet.pth`
 |    9 | SFMFusion                 | 2025 | **74.43** |           8.47 |           15.28 |           5.5636 |           3.3494 |           0.8638 |           0.8505 |           0.9298 |           0.5590 |
 |   10 | MMIF-INet                 | 2025 |           66.62 |           9.14 |           16.09 |           5.2268 |           2.9487 |           0.8617 |           0.8829 | **0.9476** | **0.5805** |
 
-#### HF-LINet Component Breakdown
+### HF-LINet Resource Usage
 
-| Component                            |                   Parameters |            Share |          GFLOPs |
-| ------------------------------------ | ---------------------------: | ---------------: | --------------: |
-| Shared Encoder $\Phi_E$ (2 passes) |                       37,888 |             1.4% |       2.47 × 2 |
-| Latent Dual-Stream Core $\Psi$     |                    2,619,840 |            97.0% |           24.63 |
-| Decoder $\Phi_D$                   |                       42,051 |             1.6% |            2.75 |
-| **Total**                      | **2,699,779 (2.700M)** | **100.0%** | **32.30** |
+| Metric               |              Value |
+| -------------------- | -----------------: |
+| **Parameters** |  2,699,779 (2.70M) |
+| **GFLOPs**     |              32.30 |
+| **Latency**    | 16.4 ms (60.8 FPS) |
+| **Peak VRAM**  |          116.70 MB |
