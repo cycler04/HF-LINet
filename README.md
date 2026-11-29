@@ -10,7 +10,6 @@ HF-LINet lifts invertible multi-scale wavelet fusion from 3-channel RGB pixel sp
 
 **Key highlights:**
 
-- **Zero external experiment dependencies**: pure PyTorch (no `kornia`, no cross-folder imports).
 - **Unified Fusion Loss (U2) + Latent Decomposition Loss ($\mathcal{L}_{\text{dec}}$)**: max-intensity $\ell_1$, symmetric max-gradient Sobel $\ell_1$, variance-selected luminance SSIM, and uniform full-$\ell_1$ $(Cb, Cr)$ chrominance supervision across all modalities.
 - **Two-Phase Differential-LR Training**: Phase I (40 epochs, core frozen, autoencoder reconstruction warmup) + Phase II (80 epochs, $\text{LR}_{\text{core}} = 10^{-4}$, $\text{LR}_{\text{enc/dec}} = 10^{-5}$, cosine decay).
 
