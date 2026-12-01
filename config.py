@@ -56,6 +56,7 @@ class HFLINetConfig:
     use_amp: bool = False                          # Official run uses FP32 full precision
 
     # --- Dataset & Runtime ---
+    dataset: str = "harvard"            # "harvard" or "msrs"
     data_root: str = "../dataset/Harvard-AANLIB"
     tasks: Tuple[str, ...] = ("PET-MRI", "SPECT-MRI", "CT-MRI")
     num_workers: int = 4

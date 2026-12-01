@@ -48,11 +48,11 @@ def load_weights(model: torch.nn.Module, ckpt_path: str, device: torch.device) -
 @torch.no_grad()
 def main() -> None:
     parser = argparse.ArgumentParser(description="HF-LINet Multimodal Medical Image Fusion Inference")
-    parser.add_argument("--ckpt", type=str, default="models/HF-LINet.pth", help="Path to HF-LINet checkpoint")
-    parser.add_argument("--test_dir", type=str, default="test_img", help="Directory containing CT-MRI / PET-MRI / SPECT-MRI")
+    parser.add_argument("--ckpt", type=str, default="models/HF-LINet_MIF.pth", help="Path to HF-LINet MIF checkpoint")
+    parser.add_argument("--test_dir", type=str, default="test_img/Harvard", help="Directory containing CT-MRI / PET-MRI / SPECT-MRI")
     parser.add_argument("--split", type=str, default="", help="Optional split subfolder (e.g. 'test' for Harvard-AANLIB)")
     parser.add_argument("--tasks", nargs="+", default=["CT-MRI", "PET-MRI", "SPECT-MRI"])
-    parser.add_argument("--out_dir", type=str, default="results", help="Output directory for fused PNGs")
+    parser.add_argument("--out_dir", type=str, default="output/Harvard", help="Output directory for fused PNGs")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
 

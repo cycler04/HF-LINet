@@ -115,7 +115,7 @@ def train_phase1(
         decay_start=max(1, cfg.phase1_epochs // 2),
         min_lr_ratio=cfg.min_lr / max(cfg.lr, 1e-12),
     )
-    scaler = torch.amp.GradScaler("cuda", enabled=(cfg.use_amp and device.type == "cuda"))
+    scaler = torch.cuda.amp.GradScaler(enabled=(cfg.use_amp and device.type == "cuda"))
 
     print(f"\n=== Phase I: Autoencoder Warmup (Epochs 1..{cfg.phase1_epochs}, lr={cfg.lr:.2e}) ===")
     for epoch in range(1, cfg.phase1_epochs + 1):
@@ -128,7 +128,7 @@ def train_phase1(
             img_b = img_b.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
 
-            with torch.amp.autocast("cuda", enabled=(cfg.use_amp and device.type == "cuda")):
+            with torch.cuda.amp.autocast(enabled=(cfg.use_amp and device.type == "cuda")):
                 rec_a = model.reconstruct(img_a)
                 rec_b = model.reconstruct(img_b)
                 loss, stats = criterion(rec_a, img_a, rec_b, img_b)
@@ -201,7 +201,7 @@ def train_phase2(
         decay_start=cfg.decay_start_p2,
         min_lr_ratio=cfg.min_lr / max(cfg.lr, 1e-12),
     )
-    scaler = torch.amp.GradScaler("cuda", enabled=(cfg.use_amp and device.type == "cuda"))
+    scaler = torch.cuda.amp.GradScaler(enabled=(cfg.use_amp and device.type == "cuda"))
 
     print(
         f"\n=== Phase II: Latent Fusion (Epochs 1..{p2_epochs}, "
@@ -219,7 +219,7 @@ def train_phase2(
             img_b = img_b.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
 
-            with torch.amp.autocast("cuda", enabled=(cfg.use_amp and device.type == "cuda")):
+            with torch.cuda.amp.autocast(enabled=(cfg.use_amp and device.type == "cuda")):
                 fused, bands = model.fuse(img_a, img_b, return_bands=True)
                 loss_u2, stats = criterion(fused, img_a, img_b)
                 loss_dec = latent_decomp_loss(bands)
@@ -286,10 +286,17 @@ def train_phase2(
     )
 
 
-def parse_args() -> HFLINetConfig:
+def build_train_arg_parser(
+    default_dataset: str = "harvard",
+    default_data_root: str = "../dataset/Harvard-AANLIB",
+    description: str = "Train HF-LINet (two-phase FP32 training)",
+    include_dataset_flag: bool = True,
+) -> argparse.ArgumentParser:
     cfg = HFLINetConfig()
-    parser = argparse.ArgumentParser(description="Train HF-LINet (two-phase FP32 training)")
-    parser.add_argument("--data_root", type=str, default=cfg.data_root)
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--data_root", type=str, default=default_data_root)
+    if include_dataset_flag:
+        parser.add_argument("--dataset", type=str, default=default_dataset, choices=["harvard", "msrs"])
     parser.add_argument("--save_dir", type=str, default=cfg.save_dir)
     parser.add_argument("--epochs", type=int, default=cfg.epochs)
     parser.add_argument("--phase1_epochs", type=int, default=cfg.phase1_epochs)
@@ -300,11 +307,18 @@ def parse_args() -> HFLINetConfig:
     parser.add_argument("--init_phase1_ckpt", type=str, default=cfg.init_phase1_ckpt)
     parser.add_argument("--num_workers", type=int, default=cfg.num_workers)
     parser.add_argument("--no_preload", action="store_true")
+    parser.add_argument("--filter_low_contrast", action="store_true")
     parser.add_argument("--use_amp", action="store_true")
     parser.add_argument("--seed", type=int, default=cfg.seed)
-    args = parser.parse_args()
+    return parser
 
+
+def args_to_config(args: argparse.Namespace, fixed_dataset: str | None = None) -> HFLINetConfig:
+    cfg = HFLINetConfig()
+    cfg.dataset = fixed_dataset or getattr(args, "dataset", cfg.dataset)
     cfg.data_root = args.data_root
+    if cfg.dataset == "msrs" and args.data_root == "../dataset/Harvard-AANLIB":
+        cfg.data_root = "../dataset/MSRS"
     cfg.save_dir = args.save_dir
     cfg.epochs = args.epochs
     cfg.phase1_epochs = args.phase1_epochs
@@ -315,13 +329,21 @@ def parse_args() -> HFLINetConfig:
     cfg.init_phase1_ckpt = args.init_phase1_ckpt
     cfg.num_workers = args.num_workers
     cfg.preload_ram = not args.no_preload
+    if cfg.dataset == "msrs":
+        cfg.preload_ram = False
     cfg.use_amp = args.use_amp
+    cfg.filter_low_contrast = args.filter_low_contrast
     cfg.seed = args.seed
     return cfg
 
 
-def main() -> None:
-    cfg = parse_args()
+def parse_args() -> HFLINetConfig:
+    cfg = HFLINetConfig()
+    parser = build_train_arg_parser(default_dataset=cfg.dataset, default_data_root=cfg.data_root)
+    return args_to_config(parser.parse_args())
+
+
+def run_training(cfg: HFLINetConfig) -> None:
     seed_everything(cfg.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -348,8 +370,10 @@ def main() -> None:
         crop_size=cfg.crop_size,
         num_workers=cfg.num_workers,
         preload_ram=cfg.preload_ram,
+        dataset_type=cfg.dataset,
+        filter_low_contrast=cfg.filter_low_contrast,
     )
-    print(f"Loaded {len(loader.dataset)} training pairs across {cfg.tasks}")
+    print(f"Loaded {len(loader.dataset)} training pairs (dataset={cfg.dataset})")
 
     writer = SummaryWriter(log_dir=os.path.join(cfg.save_dir, "tb"))
     history: Dict[str, list] = {"phase1": [], "phase2": []}
@@ -363,6 +387,10 @@ def main() -> None:
         json.dump(history, f, indent=2)
     writer.close()
     print(f"\nTraining complete. Checkpoints saved to: {ckpt_dir}")
+
+
+def main() -> None:
+    run_training(parse_args())
 
 
 if __name__ == "__main__":
