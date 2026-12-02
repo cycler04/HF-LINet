@@ -8,19 +8,21 @@ Pipeline:
     I_A, I_B in [0, 1]^(3 x H x W)
       -> Reflect pad to multiple of 8
       -> Shared ConvRes Encoder Phi_E (3 -> C=32, 2 residual blocks)
-      -> 3-Stage Latent Dual-Stream Invertible Core Psi:
+      -> 3-Stage Latent Dual-Stream Core Psi:
            * Parameter-free Haar DWT -> LL (C=32) and HF = [HL, LH, HH] (3C=96)
-           * Parallel invertible affine coupling blocks (K = [2, 1, 1]) with
-             ResNet-Bottleneck subnets (LL: n=64, m=16; HF: n=96, m=16; zero-init tail)
+           * Invertible affine coupling blocks on LL (K = [2, 1, 1], ResNet-Bottleneck
+             subnets, n=64, m=16, zero-init tail)
+           * High-Frequency Detail Enhancement Module (HFDEM, mid=96, 2 ResBlocks,
+             zero-init tail) on HF
            * Per-subband isolated 1x1 sigmoid Component Fusion Module (CFM)
-           * Top-down Haar IWT synthesis with 1x1 residual skip convolutions
+           * Top-down Haar IWT synthesis with 3x3 residual skip convolutions
       -> ConvRes Decoder Phi_D (C=32 -> 16 -> 3, 2 residual blocks, Sigmoid)
       -> Crop back to (H, W) -> I_F in [0, 1]^(3 x H x W)
 
-Total parameters (default C=32): 2,699,779.
+Total parameters (default C=32): 2,649,827.
 """
 
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -219,28 +221,37 @@ class AffineCouplingBlock(nn.Module):
         return y1, y2
 
 
-class DualStreamCouplingBlock(nn.Module):
-    """Parallel independent invertible coupling blocks for LL (C ch) and HF (3C ch)."""
+class HFDEMResBlock(nn.Module):
+    """Residual block for non-invertible High-Frequency Detail Enhancement Module (no ECA)."""
 
-    def __init__(
-        self,
-        c: int = 32,
-        ll_nf: int = 64,
-        hf_nf: int = 96,
-        mid_c: int = 16,
-        clamp: float = 2.0,
-    ):
+    def __init__(self, channels: int = 96):
         super().__init__()
-        self.inv_lf = AffineCouplingBlock(in_1=c, in_2=c, nf=ll_nf, mid_c=mid_c, clamp=clamp)
-        self.inv_hf = AffineCouplingBlock(in_1=3 * c, in_2=3 * c, nf=hf_nf, mid_c=mid_c, clamp=clamp)
+        self.conv1 = nn.Conv2d(channels, channels, kernel_size=3, stride=1, padding=1, bias=True)
+        self.lrelu = nn.LeakyReLU(negative_slope=0.2, inplace=True)
+        self.conv2 = nn.Conv2d(channels, channels, kernel_size=3, stride=1, padding=1, bias=True)
 
-    def forward(
-        self,
-        x_lf: torch.Tensor,
-        x_hf: torch.Tensor,
-        rev: bool = False,
-    ) -> Tuple[Tuple[torch.Tensor, torch.Tensor], Tuple[torch.Tensor, torch.Tensor]]:
-        return self.inv_lf(x_lf, rev=rev), self.inv_hf(x_hf, rev=rev)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.conv2(self.lrelu(self.conv1(x)))
+
+
+class HFDEMBlock(nn.Module):
+    """High-Frequency Detail Enhancement Module (HFDEM) with zero-initialized tail."""
+
+    def __init__(self, in_channels: int = 192, mid_channels: int = 96, num_res_blocks: int = 2):
+        super().__init__()
+        self.head = nn.Conv2d(in_channels, mid_channels, kernel_size=3, stride=1, padding=1, bias=True)
+        self.lrelu = nn.LeakyReLU(negative_slope=0.2, inplace=True)
+        self.blocks = nn.ModuleList([HFDEMResBlock(channels=mid_channels) for _ in range(num_res_blocks)])
+        self.tail = nn.Conv2d(mid_channels, in_channels, kernel_size=3, stride=1, padding=1, bias=True)
+        init.zeros_(self.tail.weight)
+        if self.tail.bias is not None:
+            init.zeros_(self.tail.bias)
+
+    def forward(self, x_hf: torch.Tensor) -> torch.Tensor:
+        h = self.lrelu(self.head(x_hf))
+        for blk in self.blocks:
+            h = blk(h)
+        return x_hf + self.tail(h)
 
 
 # =============================================================================
@@ -289,13 +300,16 @@ class LatentDualStreamCore(nn.Module):
         self.dwt = HaarDWT()
         self.iwt = HaarIWT()
 
-        def _make_stage(n_blocks: int) -> nn.ModuleList:
-            return nn.ModuleList(
+        def _make_stage(n_blocks: int) -> nn.Module:
+            stage = nn.Module()
+            stage.ll_blocks = nn.ModuleList(
                 [
-                    DualStreamCouplingBlock(c=c, ll_nf=ll_nf, hf_nf=hf_nf, mid_c=mid_c, clamp=clamp)
+                    AffineCouplingBlock(in_1=c, in_2=c, nf=ll_nf, mid_c=mid_c, clamp=clamp)
                     for _ in range(n_blocks)
                 ]
             )
+            stage.hf_dem = HFDEMBlock(in_channels=6 * c, mid_channels=hf_nf, num_res_blocks=2)
+            return stage
 
         self.stage1_blocks = _make_stage(block_num[0])
         self.stage2_blocks = _make_stage(block_num[1])
@@ -305,15 +319,14 @@ class LatentDualStreamCore(nn.Module):
         self.cfm2 = ComponentFusionModule(c=c)
         self.cfm3 = ComponentFusionModule(c=c)
 
-        # Top-down synthesis 1x1 skip convolutions
-        self.up_conv1 = nn.Conv2d(c, c, kernel_size=1, stride=1, padding=0)
-        self.up_conv2 = nn.Conv2d(c, c, kernel_size=1, stride=1, padding=0)
+        self.up_conv1 = nn.Conv2d(c, c, kernel_size=3, stride=1, padding=1)
+        self.up_conv2 = nn.Conv2d(c, c, kernel_size=3, stride=1, padding=1)
 
     def _run_stage(
         self,
         x1: torch.Tensor,
         x2: torch.Tensor,
-        blocks: nn.ModuleList,
+        stage: nn.Module,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         c = self.c
         d1 = self.dwt(x1)
@@ -322,11 +335,12 @@ class LatentDualStreamCore(nn.Module):
         lf2, hf2 = d2[:, 0:c, :, :], d2[:, c : 4 * c, :, :]
 
         cur_lf = torch.cat((lf1, lf2), dim=1)
-        cur_hf = torch.cat((hf1, hf2), dim=1)
-        for blk in blocks:
-            (lf1, lf2), (hf1, hf2) = blk(cur_lf, cur_hf)
+        for blk in stage.ll_blocks:
+            lf1, lf2 = blk(cur_lf)
             cur_lf = torch.cat((lf1, lf2), dim=1)
-            cur_hf = torch.cat((hf1, hf2), dim=1)
+
+        hf_enh = stage.hf_dem(torch.cat((hf1, hf2), dim=1))
+        hf1, hf2 = hf_enh[:, 0 : 3 * c, :, :], hf_enh[:, 3 * c : 6 * c, :, :]
 
         return lf1, lf2, hf1, hf2
 
@@ -348,11 +362,15 @@ class LatentDualStreamCore(nn.Module):
         iwt_s3 = self.iwt(fused_s3)
 
         fused_s2 = self.cfm2(lf1_s2, lf2_s2, hf1_s2, hf2_s2)
-        fused_s2 = torch.cat((fused_s2[:, 0:c, :, :] + self.up_conv2(iwt_s3), fused_s2[:, c:, :, :]), dim=1)
+        fused_s2 = torch.cat(
+            (fused_s2[:, 0:c, :, :] + self.up_conv2(iwt_s3), fused_s2[:, c:, :, :]), dim=1
+        )
         iwt_s2 = self.iwt(fused_s2)
 
         fused_s1 = self.cfm1(lf1_s1, lf2_s1, hf1_s1, hf2_s1)
-        fused_s1 = torch.cat((fused_s1[:, 0:c, :, :] + self.up_conv1(iwt_s2), fused_s1[:, c:, :, :]), dim=1)
+        fused_s1 = torch.cat(
+            (fused_s1[:, 0:c, :, :] + self.up_conv1(iwt_s2), fused_s1[:, c:, :, :]), dim=1
+        )
         out = self.iwt(fused_s1)
 
         if return_bands:
@@ -406,7 +424,7 @@ class HFLINet(nn.Module):
         return x, h, w
 
     def init_weights(self, init_scale: float = 0.02) -> None:
-        """Component-aware initialization preserving zero-init on coupling exits."""
+        """Initialize layers and zero-initialize coupling and HFDEM exit layers."""
         std = init_scale if init_scale > 0 else 0.02
         for m in self.modules():
             if isinstance(m, nn.Conv2d):
@@ -414,9 +432,8 @@ class HFLINet(nn.Module):
                 if m.bias is not None:
                     init.zeros_(m.bias)
 
-        # Guarantee exact identity coupling at initialization (f = r = g = 0)
         for m in self.core.modules():
-            if isinstance(m, ResBottleneckSubnet):
+            if isinstance(m, (ResBottleneckSubnet, HFDEMBlock)):
                 init.zeros_(m.tail.weight)
                 if m.tail.bias is not None:
                     init.zeros_(m.tail.bias)

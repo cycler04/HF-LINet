@@ -216,18 +216,13 @@ class UnifiedFusionLoss(nn.Module):
         b_y, b_cb, b_cr = rgb2ycbcr(img_b)
         a_y = img_a[:, 0:1, :, :]
 
-        # 1. Max-intensity L1
         loss_int = F.l1_loss(torch.max(a_y, b_y), f_y)
-
-        # 2. Max-gradient Sobel L1 (symmetric when lambda_over == 1.0)
         g_max = torch.max(self.sobel(a_y), self.sobel(b_y))
         g_f = self.sobel(f_y)
-        loss_grad = torch.mean(F.relu(g_max - g_f) + self.lambda_over * F.relu(g_f - g_max))
-
-        # 3. Variance-selected luminance SSIM
+        loss_grad = torch.mean(
+            F.relu(g_max - g_f) + self.lambda_over * F.relu(g_f - g_max)
+        )
         loss_ssim = 1.0 - ssim_var_select(f_y, a_y, b_y)
-
-        # 4. Full L1 Cb/Cr chrominance fidelity (applied uniformly across CT/PET/SPECT)
         loss_color = F.l1_loss(f_cb, b_cb) + F.l1_loss(f_cr, b_cr)
 
         total = (

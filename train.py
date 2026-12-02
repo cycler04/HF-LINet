@@ -10,7 +10,6 @@ Phase II (Epochs 41..120): Unfreeze Psi; train end-to-end with Unified Fusion Lo
 
 Example:
     python train.py --data_root ../dataset/Harvard-AANLIB --save_dir runs/hf_linet
-    python train.py --init_phase1_ckpt runs/hf_linet/checkpoints/phase1_end.pth --phase1_epochs 0 --epochs 80
 """
 
 import argparse
@@ -69,18 +68,6 @@ def build_cosine_scheduler(
     return optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
 
 
-def load_phase1_weights(model: HFLINet, ckpt_path: str, device: torch.device) -> int:
-    """Load encoder & decoder tensors from a Phase-I checkpoint."""
-    raw = torch.load(ckpt_path, map_location=device, weights_only=False)
-    sd = raw.get("model_state_dict", raw.get("state_dict", raw)) if isinstance(raw, dict) else raw
-    ed_sd = {k: v for k, v in sd.items() if k.startswith(("encoder.", "decoder."))}
-    missing, unexpected = model.load_state_dict(ed_sd, strict=False)
-    non_core_missing = [k for k in missing if not k.startswith("core.")]
-    if non_core_missing or unexpected:
-        print(f"[Warn] Phase-I load: missing={non_core_missing}, unexpected={unexpected}")
-    return len(ed_sd)
-
-
 def train_phase1(
     model: HFLINet,
     loader,
@@ -132,6 +119,8 @@ def train_phase1(
                 rec_a = model.reconstruct(img_a)
                 rec_b = model.reconstruct(img_b)
                 loss, stats = criterion(rec_a, img_a, rec_b, img_b)
+            if not torch.isfinite(loss):
+                raise FloatingPointError(f"Non-finite Phase-I loss at epoch {epoch}: {loss.item()}")
 
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
@@ -224,6 +213,10 @@ def train_phase2(
                 loss_u2, stats = criterion(fused, img_a, img_b)
                 loss_dec = latent_decomp_loss(bands)
                 loss = loss_u2 + cfg.w_decomp * loss_dec
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    f"Non-finite Phase-II loss at epoch {p2_ep}: {loss.item()}"
+                )
 
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
@@ -287,16 +280,12 @@ def train_phase2(
 
 
 def build_train_arg_parser(
-    default_dataset: str = "harvard",
     default_data_root: str = "../dataset/Harvard-AANLIB",
     description: str = "Train HF-LINet (two-phase FP32 training)",
-    include_dataset_flag: bool = True,
 ) -> argparse.ArgumentParser:
     cfg = HFLINetConfig()
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--data_root", type=str, default=default_data_root)
-    if include_dataset_flag:
-        parser.add_argument("--dataset", type=str, default=default_dataset, choices=["harvard", "msrs"])
     parser.add_argument("--save_dir", type=str, default=cfg.save_dir)
     parser.add_argument("--epochs", type=int, default=cfg.epochs)
     parser.add_argument("--phase1_epochs", type=int, default=cfg.phase1_epochs)
@@ -304,21 +293,16 @@ def build_train_arg_parser(
     parser.add_argument("--crop_size", type=int, default=cfg.crop_size)
     parser.add_argument("--lr", type=float, default=cfg.lr)
     parser.add_argument("--enc_dec_lr_mult", type=float, default=cfg.enc_dec_lr_mult)
-    parser.add_argument("--init_phase1_ckpt", type=str, default=cfg.init_phase1_ckpt)
     parser.add_argument("--num_workers", type=int, default=cfg.num_workers)
     parser.add_argument("--no_preload", action="store_true")
-    parser.add_argument("--filter_low_contrast", action="store_true")
     parser.add_argument("--use_amp", action="store_true")
     parser.add_argument("--seed", type=int, default=cfg.seed)
     return parser
 
 
-def args_to_config(args: argparse.Namespace, fixed_dataset: str | None = None) -> HFLINetConfig:
+def args_to_config(args: argparse.Namespace) -> HFLINetConfig:
     cfg = HFLINetConfig()
-    cfg.dataset = fixed_dataset or getattr(args, "dataset", cfg.dataset)
     cfg.data_root = args.data_root
-    if cfg.dataset == "msrs" and args.data_root == "../dataset/Harvard-AANLIB":
-        cfg.data_root = "../dataset/MSRS"
     cfg.save_dir = args.save_dir
     cfg.epochs = args.epochs
     cfg.phase1_epochs = args.phase1_epochs
@@ -326,20 +310,16 @@ def args_to_config(args: argparse.Namespace, fixed_dataset: str | None = None) -
     cfg.crop_size = args.crop_size
     cfg.lr = args.lr
     cfg.enc_dec_lr_mult = args.enc_dec_lr_mult
-    cfg.init_phase1_ckpt = args.init_phase1_ckpt
     cfg.num_workers = args.num_workers
     cfg.preload_ram = not args.no_preload
-    if cfg.dataset == "msrs":
-        cfg.preload_ram = False
     cfg.use_amp = args.use_amp
-    cfg.filter_low_contrast = args.filter_low_contrast
     cfg.seed = args.seed
     return cfg
 
 
 def parse_args() -> HFLINetConfig:
     cfg = HFLINetConfig()
-    parser = build_train_arg_parser(default_dataset=cfg.dataset, default_data_root=cfg.data_root)
+    parser = build_train_arg_parser(default_data_root=cfg.data_root)
     return args_to_config(parser.parse_args())
 
 
@@ -358,10 +338,6 @@ def run_training(cfg: HFLINetConfig) -> None:
     n_params = sum(p.numel() for p in model.parameters())
     print(f"HF-LINet initialized on {device} | Parameters: {n_params:,}")
 
-    if cfg.init_phase1_ckpt:
-        n_loaded = load_phase1_weights(model, cfg.init_phase1_ckpt, device)
-        print(f"Warm-started Encoder/Decoder from {cfg.init_phase1_ckpt} ({n_loaded} tensors)")
-
     loader = create_dataloader(
         data_root=cfg.data_root,
         tasks=cfg.tasks,
@@ -370,10 +346,8 @@ def run_training(cfg: HFLINetConfig) -> None:
         crop_size=cfg.crop_size,
         num_workers=cfg.num_workers,
         preload_ram=cfg.preload_ram,
-        dataset_type=cfg.dataset,
-        filter_low_contrast=cfg.filter_low_contrast,
     )
-    print(f"Loaded {len(loader.dataset)} training pairs (dataset={cfg.dataset})")
+    print(f"Loaded {len(loader.dataset)} training pairs")
 
     writer = SummaryWriter(log_dir=os.path.join(cfg.save_dir, "tb"))
     history: Dict[str, list] = {"phase1": [], "phase2": []}

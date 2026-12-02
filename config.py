@@ -1,20 +1,18 @@
 """
 Configuration for HF-LINet (High-Frequency Enhanced Latent Invertible Network).
 
-All defaults match the proposed model in Chapter 3 of the thesis and the
-official trained run (`job_E1_conv_c32_u2_noeca_color_full_l1_fp32`,
-2,699,779 trainable parameters).
+All defaults match the proposed model in Chapter 3 of the thesis (2,649,827 trainable parameters).
 """
 
-from dataclasses import dataclass, field
-from typing import Optional, Tuple
+from dataclasses import dataclass
+from typing import Tuple
 
 
 @dataclass
 class HFLINetConfig:
     """Hyperparameters for HF-LINet architecture, loss, and two-phase training."""
 
-    # --- Architecture (2,699,779 parameters at defaults) ---
+    # --- Architecture (2,649,827 parameters at defaults) ---
     img_channels: int = 3
     latent_dim: int = 32                           # C = 32 latent channels
     enc_blocks: int = 2                            # Shared ConvRes encoder blocks
@@ -56,11 +54,9 @@ class HFLINetConfig:
     use_amp: bool = False                          # Official run uses FP32 full precision
 
     # --- Dataset & Runtime ---
-    dataset: str = "harvard"            # "harvard" or "msrs"
     data_root: str = "../dataset/Harvard-AANLIB"
     tasks: Tuple[str, ...] = ("PET-MRI", "SPECT-MRI", "CT-MRI")
     num_workers: int = 4
     preload_ram: bool = True
     save_dir: str = "runs/hf_linet"
-    init_phase1_ckpt: Optional[str] = None         # Optional Phase-I checkpoint to warm-start Phase II
     save_freq: int = 20
