@@ -24,8 +24,8 @@ class HFLINetConfig:
     clamp: float = 2.0                             # Affine coupling scale clamp c = 2.0
 
     # --- Phase I: Autoencoder Reconstruction Loss ---
-    coeff_mse_a: float = 1.0
-    coeff_mse_b: float = 1.0
+    coeff_mse_a: float = 5.0
+    coeff_mse_b: float = 5.0
     coeff_ssim_recon: float = 5.0
     coeff_grad_recon: float = 5.0
 
@@ -33,17 +33,18 @@ class HFLINetConfig:
     w_int: float = 1.0                             # Max-intensity L1 weight
     w_grad: float = 10.0                           # Max-gradient Sobel weight
     lambda_over: float = 1.0                       # Symmetric L1 gradient penalty
-    w_ssim: float = 3.0                            # Variance-selected luminance SSIM weight
-    w_color: float = 2.0                           # Full L1 Cb/Cr chrominance weight
+    w_ssim: float = 3.0                            # 3-scale variance-selected luminance MS-SSIM weight
+    use_msssim: bool = True                        # 3-scale (0.5/0.3/0.2) variance-selected MS-SSIM
+    w_color: float = 1.5                           # Full L1 Cb/Cr chrominance weight
     w_decomp: float = 2.0                          # Latent LL/HF correlation decomposition weight
 
     # --- Two-Phase Training Schedule (FP32) ---
-    epochs: int = 120                              # Total epochs (40 Phase I + 80 Phase II)
+    epochs: int = 160                              # Total epochs (40 Phase I + 120 Phase II)
     phase1_epochs: int = 40                        # Autoencoder warmup epochs (core frozen)
     batch_size: int = 4
     crop_size: int = 128
     lr: float = 1e-4                               # Base LR for Phase I and Phase II core
-    enc_dec_lr_mult: float = 0.1                   # Differential LR multiplier for Enc/Dec in Phase II
+    enc_dec_lr_mult: float = 2.0                   # Differential LR multiplier for Enc/Dec in Phase II
     min_lr: float = 1e-6                           # Cosine decay floor
     decay_start_p2: int = 20                       # Flat LR epochs in Phase II before cosine decay
     betas: Tuple[float, float] = (0.5, 0.999)

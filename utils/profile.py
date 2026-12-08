@@ -2,7 +2,8 @@
 Resource Profiler for HF-LINet
 ==============================
 Measures parameters (by component), MACs/GFLOPs (via `thop`), FP32 latency,
-FPS, and peak GPU VRAM for a 1 x 6 x 256 x 256 input.
+FPS, and peak GPU VRAM for a `1 x 6 x 256 x 256` input using the project
+hardware protocol: 30 warmup iterations and 100 CUDA-event timed iterations.
 
 Usage:
     python utils/profile.py
@@ -43,23 +44,39 @@ def main() -> None:
     except ImportError:
         print("\n[Info] Install `thop` to measure MACs/GFLOPs.")
 
+    warmup_runs = 30
+    timed_runs = 100
+    latencies = []
     with torch.no_grad():
-        for _ in range(10):
+        for _ in range(warmup_runs):
             _ = model(x)
         if device.type == "cuda":
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats(device)
+            starter = torch.cuda.Event(enable_timing=True)
+            ender = torch.cuda.Event(enable_timing=True)
+            for _ in range(timed_runs):
+                starter.record()
+                _ = model(x)
+                ender.record()
+                torch.cuda.synchronize()
+                latencies.append(starter.elapsed_time(ender))
+            dt_ms = sum(latencies) / len(latencies)
+            fps = 1000.0 / dt_ms
+            std_ms = torch.tensor(latencies).std(unbiased=True).item()
+        else:
+            for _ in range(timed_runs):
+                t0 = time.perf_counter()
+                _ = model(x)
+                latencies.append((time.perf_counter() - t0) * 1000.0)
+            dt_ms = sum(latencies) / len(latencies)
+            fps = 1000.0 / dt_ms
+            std_ms = torch.tensor(latencies).std(unbiased=True).item()
 
-        n_runs = 50
-        t0 = time.perf_counter()
-        for _ in range(n_runs):
-            _ = model(x)
-        if device.type == "cuda":
-            torch.cuda.synchronize()
-        dt_ms = (time.perf_counter() - t0) * 1000.0 / n_runs
-        fps = 1000.0 / dt_ms
-
-        print(f"Latency ({device}, FP32, 256x256): {dt_ms:.2f} ms  ({fps:.1f} FPS)")
+        print(
+            f"Latency ({device}, FP32, 256x256, 30 warmup + 100 timed): "
+            f"{dt_ms:.2f} +/- {std_ms:.2f} ms  ({fps:.1f} FPS)"
+        )
         if device.type == "cuda":
             vram_mb = torch.cuda.max_memory_allocated(device) / (1024.0**2)
             print(f"Peak VRAM: {vram_mb:.1f} MB")

@@ -9,7 +9,7 @@ Phase II (Epochs 41..120): Unfreeze Psi; train end-to-end with Unified Fusion Lo
                            epochs then cosine decay to min_lr = 1e-6.
 
 Example:
-    python train.py --data_root ../dataset/Harvard-AANLIB --save_dir runs/hf_linet
+    python train_MIF.py --data_root ../dataset/Harvard-AANLIB --save_dir runs/hf_linet
 """
 
 import argparse
@@ -172,6 +172,7 @@ def train_phase2(
         lambda_over=cfg.lambda_over,
         w_ssim=cfg.w_ssim,
         w_color=cfg.w_color,
+        use_msssim=cfg.use_msssim,
     ).to(device)
 
     optimizer = optim.Adam(

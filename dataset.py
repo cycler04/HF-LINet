@@ -129,6 +129,61 @@ class MedicalFusionDataset(Dataset):
         return t_mri, t_other, item["task"], item["name"]
 
 
+class VIFDataset(Dataset):
+    """Paired infrared-visible dataset for MSRS-style folders."""
+
+    def __init__(
+        self,
+        data_root: str,
+        split: str = "train",
+        crop_size: Optional[int] = 128,
+        preload_ram: bool = False,
+    ):
+        self.pairs: List[dict] = []
+        self.preload_ram = preload_ram
+        self.transform = PairedTransform(crop_size=crop_size, is_train=(split == "train"))
+
+        root = resolve_dataset_root(data_root)
+        ir_dir = os.path.join(root, split, "ir")
+        vi_dir = os.path.join(root, split, "vi")
+        if not os.path.isdir(ir_dir):
+            ir_dir = os.path.join(root, "ir")
+        if not os.path.isdir(vi_dir):
+            vi_dir = os.path.join(root, "vi")
+        if not (os.path.isdir(ir_dir) and os.path.isdir(vi_dir)):
+            return
+
+        ir_files = {f for f in os.listdir(ir_dir) if f.lower().endswith(IMAGE_EXTS)}
+        vi_files = {f for f in os.listdir(vi_dir) if f.lower().endswith(IMAGE_EXTS)}
+        for fname in sorted(ir_files & vi_files):
+            p_ir = os.path.join(ir_dir, fname)
+            p_vi = os.path.join(vi_dir, fname)
+            if preload_ram:
+                self.pairs.append(
+                    {
+                        "ir": Image.open(p_ir).convert("RGB"),
+                        "vi": Image.open(p_vi).convert("RGB"),
+                        "name": fname,
+                    }
+                )
+            else:
+                self.pairs.append({"p_ir": p_ir, "p_vi": p_vi, "name": fname})
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def __getitem__(self, idx: int):
+        item = self.pairs[idx]
+        if self.preload_ram:
+            im_ir = item["ir"].copy()
+            im_vi = item["vi"].copy()
+        else:
+            im_ir = Image.open(item["p_ir"]).convert("RGB")
+            im_vi = Image.open(item["p_vi"]).convert("RGB")
+        t_ir, t_vi = self.transform(im_ir, im_vi)
+        return t_ir, t_vi, "IR-VI", item["name"]
+
+
 def create_dataloader(
     data_root: str,
     tasks: Tuple[str, ...] = ("PET-MRI", "SPECT-MRI", "CT-MRI"),
@@ -148,6 +203,35 @@ def create_dataloader(
     if len(ds) == 0:
         raise FileNotFoundError(
             f"No paired images found under '{data_root}' for tasks={tasks}, split='{split}'."
+        )
+    is_train = split == "train"
+    return DataLoader(
+        ds,
+        batch_size=batch_size,
+        shuffle=is_train,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available(),
+        drop_last=(is_train and len(ds) > batch_size),
+    )
+
+
+def create_vif_dataloader(
+    data_root: str,
+    split: str = "train",
+    batch_size: int = 4,
+    crop_size: Optional[int] = 128,
+    num_workers: int = 4,
+    preload_ram: bool = True,
+) -> DataLoader:
+    ds = VIFDataset(
+        data_root=data_root,
+        split=split,
+        crop_size=crop_size,
+        preload_ram=preload_ram,
+    )
+    if len(ds) == 0:
+        raise FileNotFoundError(
+            f"No paired IR/VI images found under '{data_root}', split='{split}'."
         )
     is_train = split == "train"
     return DataLoader(

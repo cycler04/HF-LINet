@@ -116,6 +116,25 @@ def ssim_var_select(
     return torch.where(torch.abs(std2) >= torch.abs(std3), s12, s13).mean()
 
 
+def ms_ssim_var_select(
+    fused_y: torch.Tensor,
+    mri_y: torch.Tensor,
+    other_y: torch.Tensor,
+    window_size: int = 11,
+) -> torch.Tensor:
+    """3-scale (1x, 1/2x, 1/4x) variance-selected structural SSIM on luminance."""
+    s1 = ssim_var_select(fused_y, mri_y, other_y, window_size=window_size)
+    f2 = F.avg_pool2d(fused_y, 2)
+    a2 = F.avg_pool2d(mri_y, 2)
+    b2 = F.avg_pool2d(other_y, 2)
+    s2 = ssim_var_select(f2, a2, b2, window_size=window_size)
+    f4 = F.avg_pool2d(f2, 2)
+    a4 = F.avg_pool2d(a2, 2)
+    b4 = F.avg_pool2d(b2, 2)
+    s3 = ssim_var_select(f4, a4, b4, window_size=window_size)
+    return 0.5 * s1 + 0.3 * s2 + 0.2 * s3
+
+
 # =============================================================================
 # Phase I: Autoencoder Reconstruction Loss
 # =============================================================================
@@ -196,7 +215,8 @@ class UnifiedFusionLoss(nn.Module):
         w_grad: float = 10.0,
         lambda_over: float = 1.0,
         w_ssim: float = 3.0,
-        w_color: float = 2.0,
+        w_color: float = 1.5,
+        use_msssim: bool = True,
     ):
         super().__init__()
         self.w_int = float(w_int)
@@ -204,6 +224,7 @@ class UnifiedFusionLoss(nn.Module):
         self.lambda_over = float(lambda_over)
         self.w_ssim = float(w_ssim)
         self.w_color = float(w_color)
+        self.use_msssim = bool(use_msssim)
         self.sobel = SobelXY()
 
     def forward(
@@ -222,7 +243,8 @@ class UnifiedFusionLoss(nn.Module):
         loss_grad = torch.mean(
             F.relu(g_max - g_f) + self.lambda_over * F.relu(g_f - g_max)
         )
-        loss_ssim = 1.0 - ssim_var_select(f_y, a_y, b_y)
+        ssim_fn = ms_ssim_var_select if self.use_msssim else ssim_var_select
+        loss_ssim = 1.0 - ssim_fn(f_y, a_y, b_y)
         loss_color = F.l1_loss(f_cb, b_cb) + F.l1_loss(f_cr, b_cr)
 
         total = (
